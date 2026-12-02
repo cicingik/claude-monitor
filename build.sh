@@ -14,7 +14,7 @@
 # Output, in <repo>/dist:
 #   office-<version>-<target>.tar.gz  (.zip for Windows when zip exists)
 #     each holds office-<version>-<target>/ with the binary (the pictures in
-#     assets/ are built into it) and README.md
+#     assets/ are built into it), README.md and docs/
 #   SHA256SUMS  (check with: cd dist && sha256sum -c SHA256SUMS)
 set -euo pipefail
 
@@ -94,7 +94,9 @@ if [ ${#missing[@]} -gt 0 ]; then
   fi
 fi
 
-[ -f "$repo/README.md" ] || { echo "missing $repo/README.md: every archive ships it" >&2; exit 1; }
+for f in README.md docs; do
+  [ -e "$repo/$f" ] || { echo "missing $repo/$f: every archive ships it" >&2; exit 1; }
+done
 
 if command -v sha256sum >/dev/null; then sha256() { sha256sum "$@"; }; else sha256() { shasum -a 256 "$@"; }; fi
 
@@ -120,7 +122,7 @@ for t in "${targets[@]}"; do
   name="office-$version-$t"
   stage=$(mktemp -d)
   mkdir "$stage/$name"
-  cp "$dir/target/$t/release/$exe" "$repo/README.md" "$stage/$name/"
+  cp -r "$dir/target/$t/release/$exe" "$repo/README.md" "$repo/docs" "$stage/$name/"
   rm -f "$dist/$name.tar.gz" "$dist/$name.zip"
   if [[ $t == *windows* ]] && command -v zip >/dev/null; then
     (cd "$stage" && zip -qr "$dist/$name.zip" "$name")

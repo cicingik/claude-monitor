@@ -2,3 +2,4 @@ sprites/
 target/
 dist/
 .claude
+agentd.json
