@@ -21,3 +21,7 @@ tui-term = "0.3.4"
 # rustls with ring and bundled roots: no OpenSSL, so build.sh still cross-builds.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 vt100 = "0.16"
+
+# Whether a Claude Code process still runs (OpenProcess, GetExitCodeProcess).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

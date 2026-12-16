@@ -73,7 +73,7 @@ pub fn leave(root: &Path) {
 /// Whether the hook that filed ask-<id>.json still waits for its answer: a
 /// hook killed with its session leaves its file behind.
 fn hook_alive(id: &str) -> bool {
-    !cfg!(unix) || id.parse().is_ok_and(alive_pid)
+    id.parse().is_ok_and(alive_pid)
 }
 
 // The hook's side: `office hook permission`, with the hook's JSON on stdin.
@@ -280,15 +280,14 @@ pub enum Holder {
 }
 
 /// The sessions running Claude Code processes of config_dir hold, by the id
-/// in their sessions/<pid>.json. Off unix no pid can be checked: unchecked
-/// keeps every registered one then, else none.
-fn registry(config_dir: &Path, unchecked: bool) -> std::collections::HashMap<String, Holder> {
+/// in their sessions/<pid>.json.
+fn registry(config_dir: &Path) -> std::collections::HashMap<String, Holder> {
     let mut out = std::collections::HashMap::new();
     for e in fs::read_dir(config_dir.join("sessions")).into_iter().flatten().flatten() {
         let Ok(v) = serde_json::from_slice::<Value>(&fs::read(e.path()).unwrap_or_default()) else { continue };
         let s = |k: &str| v.get(k).and_then(Value::as_str);
         let (Some(id), Some(pid)) = (s("sessionId"), v.get("pid").and_then(Value::as_i64)) else { continue };
-        if !(if cfg!(unix) { alive_pid(pid) } else { unchecked }) {
+        if !alive_pid(pid) {
             continue;
         }
         let held = match (s("kind"), s("jobId")) {
@@ -302,13 +301,12 @@ fn registry(config_dir: &Path, unchecked: bool) -> std::collections::HashMap<Str
 
 /// The sessions running Claude Code processes of config_dir hold, and how.
 pub fn live(config_dir: &Path) -> std::collections::HashMap<String, Holder> {
-    registry(config_dir, false)
+    registry(config_dir)
 }
 
-/// Who holds session (its id, as the scan names it) of config_dir. Off unix
-/// a stale registry file counts: its attach says so itself.
+/// Who holds session (its id, as the scan names it) of config_dir.
 pub fn holder(config_dir: &Path, session: &str) -> Holder {
-    registry(config_dir, true).remove(session.split('@').next().unwrap_or(session)).unwrap_or(Holder::None)
+    registry(config_dir).remove(session.split('@').next().unwrap_or(session)).unwrap_or(Holder::None)
 }
 
 /// `claude attach <job>` in session's folder under config_dir, for the panel's terminal.
@@ -324,9 +322,28 @@ fn alive_pid(pid: i64) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn alive_pid(pid: i64) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let Ok(pid) = u32::try_from(pid) else { return false };
+    // SAFETY: the handle is checked before use and closed after.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED; // another user's: it exists
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        CloseHandle(h);
+        running
+    }
+}
+#[cfg(not(any(unix, windows)))]
 fn alive_pid(_: i64) -> bool {
-    false // not known here: resuming then lets Claude Code say it runs already
+    false
 }
 
 /// The claude program, as office runs it for session: in its folder (gone:
