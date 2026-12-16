@@ -335,7 +335,8 @@ fn claude(program: &Path, config_dir: &Path, cwd: &str) -> io::Result<process::C
     if !cwd.is_empty() && !Path::new(cwd).is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("its folder {} no longer exists", tilde(cwd))));
     }
-    let mut cmd = process::Command::new(program);
+    let found = if cfg!(windows) { env::var_os("PATH").and_then(|p| on_path(program, &p, &env::var("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD".into()))) } else { None };
+    let mut cmd = process::Command::new(found.as_deref().unwrap_or(program));
     if !cwd.is_empty() {
         cmd.current_dir(cwd);
     }
@@ -352,6 +353,17 @@ fn claude(program: &Path, config_dir: &Path, cwd: &str) -> io::Result<process::C
         cmd.env("CLAUDE_CONFIG_DIR", config_dir);
     }
     Ok(cmd)
+}
+
+/// The file a bare program name such as `claude` runs on Windows: the first
+/// folder of path holding it with one of exts (PATHEXT). Rust's Command tries
+/// only `.exe` there, and npm installs Claude Code as `claude.cmd`.
+fn on_path(program: &Path, path: &std::ffi::OsStr, exts: &str) -> Option<PathBuf> {
+    if program.components().count() != 1 || program.extension().is_some() {
+        return None;
+    }
+    let exts: Vec<&str> = exts.split(';').filter(|e| !e.is_empty()).collect();
+    env::split_paths(path).flat_map(|dir| exts.iter().map(move |e| dir.join(format!("{}{e}", program.display())))).find(|f| f.is_file())
 }
 
 /// Whether the account of config_dir trusts folder itself, as `claude --bg`
@@ -478,6 +490,25 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A bare name is found with the first extension of PATHEXT its folder
+    /// (lowercase here: Linux names, unlike Windows', keep case)
+    /// holds, as npm's claude.cmd; a path or a name with its extension is not
+    /// looked up.
+    #[test]
+    fn finds_program_by_pathext() {
+        let (a, b) = (tmp("pathext-a"), tmp("pathext-b"));
+        fs::write(a.join("claude"), "").unwrap(); // npm's sh shim: Windows cannot run it
+        fs::write(b.join("claude.cmd"), "").unwrap();
+        fs::write(b.join("claude.ps1"), "").unwrap();
+        let path = env::join_paths([&a, &b]).unwrap();
+        assert_eq!(on_path(Path::new("claude"), &path, ".com;.exe;.bat;.cmd"), Some(b.join("claude.cmd")));
+        fs::write(b.join("claude.exe"), "").unwrap();
+        assert_eq!(on_path(Path::new("claude"), &path, ".com;.exe;.bat;.cmd"), Some(b.join("claude.exe")));
+        assert_eq!(on_path(Path::new("claude.cmd"), &path, ".com;.exe;.bat;.cmd"), None);
+        assert_eq!(on_path(&b.join("claude"), &path, ".com;.exe;.bat;.cmd"), None);
+        assert_eq!(on_path(Path::new("nothing"), &path, ".com;.exe;.bat;.cmd"), None);
     }
 
     /// A background session is attached by its job id; one open in a
