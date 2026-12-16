@@ -23,7 +23,7 @@ use tui_term::widget::PseudoTerminal;
 pub struct Embed {
     pub session: String, // the session it shows, as the scan names it
     parser: Arc<Mutex<vt100::Parser>>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>, // the reader answers terminal queries through it too
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     size: Cell<(u16, u16)>, // rows, columns, as last drawn
@@ -50,13 +50,21 @@ impl Embed {
         let child = pty.slave.spawn_command(b).map_err(other)?;
         drop(pty.slave); // the child holds it: its exit then ends the reads
         let mut reader = pty.master.try_clone_reader().map_err(other)?;
-        let writer = pty.master.take_writer().map_err(other)?;
+        let writer = Arc::new(Mutex::new(pty.master.take_writer().map_err(other)?));
         let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 0)));
-        let feed = parser.clone();
+        let (feed, answer) = (parser.clone(), writer.clone());
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n @ 1..) = reader.read(&mut buf) {
-                feed.lock().expect("never poisoned: process only parses").process(&buf[..n]);
+                let mut p = feed.lock().expect("never poisoned: process only parses");
+                p.process(&buf[..n]);
+                // Windows' own pseudo-console asks where the cursor is and
+                // holds back all output until a terminal answers.
+                if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                    let (row, col) = p.screen().cursor_position();
+                    let mut w = answer.lock().expect("never poisoned");
+                    let _ = w.write_all(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes()).and_then(|_| w.flush());
+                }
             }
         });
         Ok(Embed { session: session.into(), parser, writer, master: pty.master, child, size: Cell::new((rows, cols)) })
@@ -89,7 +97,8 @@ impl Embed {
     pub fn key(&mut self, k: KeyEvent) {
         let app_cursor = self.parser.lock().expect("never poisoned").screen().application_cursor();
         let bytes = encode(k, app_cursor);
-        let _ = self.writer.write_all(&bytes).and_then(|_| self.writer.flush());
+        let mut w = self.writer.lock().expect("never poisoned");
+        let _ = w.write_all(&bytes).and_then(|_| w.flush());
     }
 
     /// Sends a paste, bracketed when claude asked for that.
@@ -97,7 +106,8 @@ impl Embed {
         let bracketed = self.parser.lock().expect("never poisoned").screen().bracketed_paste();
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let body = if bracketed { format!("\x1b[200~{text}\x1b[201~") } else { text };
-        let _ = self.writer.write_all(body.as_bytes()).and_then(|_| self.writer.flush());
+        let mut w = self.writer.lock().expect("never poisoned");
+        let _ = w.write_all(body.as_bytes()).and_then(|_| w.flush());
     }
 
     /// Sends a wheel turn, as SGR mouse reports when claude asked for them,
@@ -110,7 +120,8 @@ impl Embed {
             (false, true) => "\x1b[A".repeat(3),
             (false, false) => "\x1b[B".repeat(3),
         };
-        let _ = self.writer.write_all(body.as_bytes()).and_then(|_| self.writer.flush());
+        let mut w = self.writer.lock().expect("never poisoned");
+        let _ = w.write_all(body.as_bytes()).and_then(|_| w.flush());
     }
 }
 
@@ -176,6 +187,23 @@ mod tests {
 
     fn key(code: KeyCode, m: KeyModifiers) -> Vec<u8> {
         encode(KeyEvent::new(code, m), false)
+    }
+
+    /// A program that asks where the cursor is gets the answer a terminal
+    /// gives, as Windows' own pseudo-console needs before it shows anything.
+    #[cfg(unix)]
+    #[test]
+    fn a_cursor_position_query_is_answered() {
+        let mut cmd = process::Command::new("sh");
+        cmd.args(["-c", r#"stty raw -echo; printf 'ab\033[6n'; r=$(dd bs=1 count=6 2>/dev/null); printf '\r\ngot %s\r\n' "${r#?}"; sleep 1"#]);
+        let t = Embed::spawn("s1", cmd, 10, 40).unwrap();
+        for _ in 0..200 {
+            if t.said().contains("got [1;3R") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer: {:?}", t.said());
     }
 
     #[test]
