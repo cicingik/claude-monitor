@@ -151,6 +151,10 @@ impl App {
             bridge::Holder::Terminal => self.note = "it runs in a terminal of its own: only a background session opens here (exit it there, then p)".into(),
             bridge::Holder::None if self.resuming_for(&a.id) => self.term_for = Some((a.id.clone(), std::time::Instant::now())),
             bridge::Holder::None if self.resuming.is_some() => self.note = "resuming another session, wait for it".into(),
+            bridge::Holder::None if bridge::is_home(&a.cwd) => {
+                self.note = format!("running {} here: Claude Code never runs a session from your home folder in the background", short_id(&a.id));
+                return Action::RunHere(Here { launch: Launch::Resume(a.id.clone()), cwd: a.cwd.clone(), config_dir: a.config_dir.clone() });
+            }
             bridge::Holder::None => {
                 self.note = self.resume_in_background(&a);
                 if self.resuming.is_some() {
@@ -199,6 +203,8 @@ impl App {
     /// Back from claude in office's terminal.
     pub fn ran_here(&mut self, h: &Here, r: std::io::Result<std::process::ExitStatus>) {
         self.note = match (r, &h.launch) {
+            (Ok(_), Launch::Resume(s)) if bridge::is_home(&h.cwd) => format!("back from {}: it was started in your home folder, so p runs it here again", short_id(s)),
+            (Ok(_), Launch::New(_)) if bridge::is_home(&h.cwd) => "back from the new session: start the next one in a project folder to run it in the background".into(),
             (Ok(_), Launch::Resume(s)) => format!("back from {}: its folder is trusted now if you accepted, so p opens it in the background", short_id(s)),
             (Ok(_), Launch::New(_)) => "back from the new session: its folder is trusted now if you accepted, so n starts the next one there in the background".into(),
             (Err(e), _) => format!("cannot run it here: {e}"),

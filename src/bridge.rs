@@ -375,7 +375,9 @@ pub fn trusts(config_dir: &Path, folder: &str) -> bool {
     let file = if config_dir == home.join(".claude") { home.join(".claude.json") } else { config_dir.join(".claude.json") };
     let Ok(b) = fs::read(file) else { return false };
     let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
-    v.get("projects").and_then(|p| p.get(folder.trim_end_matches('/'))).and_then(|p| p.get("hasTrustDialogAccepted")).and_then(Value::as_bool) == Some(true)
+    // Claude Code keys a Windows folder with forward slashes: C:/Users/me/api.
+    let key = if cfg!(windows) { folder.replace('\\', "/") } else { folder.to_string() };
+    v.get("projects").and_then(|p| p.get(key.trim_end_matches('/'))).and_then(|p| p.get("hasTrustDialogAccepted")).and_then(Value::as_bool) == Some(true)
 }
 
 fn not_on_path(e: io::Error) -> io::Error {
@@ -461,6 +463,18 @@ pub fn launch_failed(said: &str, config_dir: &Path, cwd: &str, launch: &Launch) 
         );
     }
     format!("{not}: {said}")
+}
+
+/// Whether folder is the home directory, where `claude --bg` never runs a
+/// session: Claude Code never saves trust for home.
+pub fn is_home(folder: &str) -> bool {
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
+    let norm = |p: &str| {
+        let p = p.trim_end_matches(['/', '\\']);
+        if cfg!(windows) { p.replace('\\', "/").to_lowercase() } else { p.to_string() }
+    };
+    let home = home.to_string_lossy();
+    !home.is_empty() && norm(folder) == norm(&home)
 }
 
 /// path with the home directory written as ~.

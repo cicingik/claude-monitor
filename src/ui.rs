@@ -776,6 +776,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// p on a session from the home folder runs it here at once: Claude Code
+    /// never runs one there in the background, so office does not try.
+    #[test]
+    fn p_on_a_home_session_runs_it_here() {
+        let home = std::env::var("HOME").unwrap();
+        let mut app = App::new(0, 1);
+        app.claude = "/nonexistent/claude".into();
+        let mut snap = busy_snap();
+        let s1 = snap.by_id.get_mut("s1").unwrap();
+        (s1.cwd, s1.config_dir) = (format!("{home}/"), "/nonexistent/cfg".into());
+        app.set_snapshot(snap);
+        app.focus = "s1".into();
+        let want = Here { launch: Launch::Resume("s1".into()), cwd: format!("{home}/"), config_dir: "/nonexistent/cfg".into() };
+        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::RunHere(want.clone()));
+        assert!(app.resuming.is_none(), "no background resume");
+        app.ran_here(&want, Ok(std::process::Command::new("true").status().unwrap()));
+        assert!(app.note.contains("p runs it here again"), "{}", app.note);
+    }
+
     /// n opens the picker over the tree: enter takes the folder a session
     /// ran in, the first prompt starts `claude --bg -- <prompt>` there, and
     /// the new session is selected once a scan shows it, its terminal to open.

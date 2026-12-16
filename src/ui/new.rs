@@ -181,6 +181,10 @@ impl App {
         let (Some(cwd), Some(config_dir)) = (p.folder.clone(), p.accounts.get(p.account).cloned()) else { return Action::None };
         let prompt = p.input.text().trim().to_string();
         let launch = Launch::New(prompt);
+        if bridge::is_home(&cwd) {
+            self.note = "starting it here: Claude Code never runs a session from your home folder in the background".into();
+            return Action::RunHere(super::Here { launch, cwd, config_dir });
+        }
         self.note = match bridge::start(&self.claude, &config_dir, &cwd, &launch) {
             Ok(child) => {
                 self.resuming = Some(Resuming { launch, child, cwd: cwd.clone(), config_dir });
