@@ -416,12 +416,13 @@ pub fn start(program: &Path, config_dir: &Path, cwd: &str, launch: &Launch) -> i
     cmd.spawn().map_err(not_on_path)
 }
 
-/// Runs claude for launch in this terminal until it exits: for what a
-/// background session cannot do, such as asking whether to trust its
-/// folder. The caller hands the terminal over first and takes it back after.
-pub fn run_here(program: &Path, config_dir: &Path, cwd: &str, launch: &Launch) -> io::Result<process::ExitStatus> {
+/// claude for launch in the foreground, for the panel's terminal: for what
+/// a background session cannot do, such as asking whether to trust its
+/// folder. The session ends when this claude exits.
+pub fn here(program: &Path, config_dir: &Path, cwd: &str, launch: &Launch) -> io::Result<process::Command> {
     let mut cmd = claude(program, config_dir, cwd)?;
-    cmd.args(launch.args()).status().map_err(not_on_path)
+    cmd.args(launch.args());
+    Ok(cmd)
 }
 
 /// The short id `claude --bg` names the session it started with:
@@ -451,12 +452,12 @@ pub fn launch_failed(said: &str, config_dir: &Path, cwd: &str, launch: &Launch) 
     };
     if said.contains("is your home directory") {
         return format!(
-            "{not}: {it} your home directory, and Claude Code never runs those in the background (it never saves trust for home). Press p to run it here (office comes back when you exit Claude), or in a terminal: cd ~ && {account}{claude}"
+            "{not}: {it} your home directory, and Claude Code never runs those in the background (it never saves trust for home). Press p to run it here (in the panel, until you exit Claude), or in a terminal: cd ~ && {account}{claude}"
         );
     }
     if said.contains("Workspace not trusted") {
         return format!(
-            "{not}: {} is not trusted for {} yet (a trusted parent folder is not enough in the background). Press p to run it here and accept the trust prompt (office comes back when you exit Claude), or run this once in a terminal: cd {} && {account}claude",
+            "{not}: {} is not trusted for {} yet (a trusted parent folder is not enough in the background). Press p to run it here and accept the trust prompt (in the panel, until you exit Claude), or run this once in a terminal: cd {} && {account}claude",
             tilde(cwd),
             tilde(&config_dir.to_string_lossy()),
             tilde(cwd)

@@ -182,8 +182,9 @@ impl App {
         let prompt = p.input.text().trim().to_string();
         let launch = Launch::New(prompt);
         if bridge::is_home(&cwd) {
-            self.note = "starting it here: Claude Code never runs a session from your home folder in the background".into();
-            return Action::RunHere(super::Here { launch, cwd, config_dir });
+            self.note = "starting it here: Claude Code never runs a session from your home folder in the background, so it asks for trust each time".into();
+            self.run_here(super::Here { launch, cwd, config_dir });
+            return Action::None;
         }
         self.note = match bridge::start(&self.claude, &config_dir, &cwd, &launch) {
             Ok(child) => {

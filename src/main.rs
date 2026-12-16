@@ -87,10 +87,9 @@ use ratatui::{
     backend::CrosstermBackend,
     buffer::Buffer,
     crossterm::{
-        cursor::Show,
-        event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind},
+        event::{self, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind},
         execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode},
+        terminal::{EnterAlternateScreen, SetTitle, enable_raw_mode},
     },
     layout::{Rect, Size},
 };
@@ -330,17 +329,6 @@ fn show(out: &mut Counted, office: &RgbaImage, cast: &mut Cast, d: &Display, app
                         full = true;
                     }
                     Action::None => next = Instant::now(),
-                    Action::RunHere(h) => {
-                        // Claude Code takes the terminal as office got it, and gives it back.
-                        let back = term.backend_mut();
-                        disable_raw_mode()?;
-                        execute!(back, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, Show)?;
-                        let r = bridge::run_here(&app.claude, &h.config_dir, &h.cwd, &h.launch);
-                        enable_raw_mode()?;
-                        execute!(back, EnterAlternateScreen, SetTitle("office"), EnableMouseCapture, EnableBracketedPaste)?;
-                        app.ran_here(&h, r);
-                        full = true;
-                    }
                 }
             }
             if !event::poll(Duration::ZERO)? {

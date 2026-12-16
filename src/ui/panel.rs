@@ -13,7 +13,7 @@ use crate::{
     scan::{Agent, Status, truncate},
 };
 
-use super::{Action, App, Here, Launch, Resuming, View, bold, faint, status_color};
+use super::{App, Here, Launch, Resuming, View, bold, faint, status_color};
 
 /// A session's conversation, oldest first, as Claude Code shows it: a
 /// prompt after `>` as typed, a reply after `●` in markdown, a tool call dim;
@@ -123,16 +123,16 @@ impl App {
     /// panel: `claude attach` of its background session. One no process
     /// holds resumes in the background first and opens once it runs; one
     /// open in a terminal of its own cannot be attached.
-    pub(super) fn open_term(&mut self) -> Action {
+    pub(super) fn open_term(&mut self) {
         // A new session that needs a terminal runs whatever row is selected.
         if let Some(h) = self.here_for.take_if(|h| matches!(h.launch, Launch::New(_))) {
-            self.note = "starting it here…".into();
-            return Action::RunHere(h);
+            self.note = "starting it here: exit Claude to come back".into();
+            return self.run_here(h);
         }
-        let Some(a) = self.panel_session().cloned() else { return Action::None };
+        let Some(a) = self.panel_session().cloned() else { return };
         if let Some(h) = self.here_for.take_if(|h| h.launch == Launch::Resume(a.id.clone())) {
-            self.note = format!("running {} here…", short_id(&a.id));
-            return Action::RunHere(h);
+            self.note = format!("running {} here: exit Claude to come back", short_id(&a.id));
+            return self.run_here(h);
         }
         self.term_for = None;
         match bridge::holder(&a.config_dir, &a.id) {
@@ -152,8 +152,8 @@ impl App {
             bridge::Holder::None if self.resuming_for(&a.id) => self.term_for = Some((a.id.clone(), std::time::Instant::now())),
             bridge::Holder::None if self.resuming.is_some() => self.note = "resuming another session, wait for it".into(),
             bridge::Holder::None if bridge::is_home(&a.cwd) => {
-                self.note = format!("running {} here: Claude Code never runs a session from your home folder in the background", short_id(&a.id));
-                return Action::RunHere(Here { launch: Launch::Resume(a.id.clone()), cwd: a.cwd.clone(), config_dir: a.config_dir.clone() });
+                self.note = format!("running {} here: Claude Code never runs a session from your home folder in the background, so it asks for trust each time", short_id(&a.id));
+                self.run_here(Here { launch: Launch::Resume(a.id.clone()), cwd: a.cwd.clone(), config_dir: a.config_dir.clone() });
             }
             bridge::Holder::None => {
                 self.note = self.resume_in_background(&a);
@@ -162,7 +162,22 @@ impl App {
                 }
             }
         }
-        Action::None
+    }
+
+    /// Runs h in the panel's terminal, in the foreground: every key goes to
+    /// it, esc too, until claude exits.
+    pub(super) fn run_here(&mut self, h: Here) {
+        let [_, pane, _] = self.panes.get();
+        let session = match &h.launch {
+            Launch::Resume(s) => s.clone(),
+            Launch::New(_) => String::new(),
+        };
+        let opened = bridge::here(&self.claude, &h.config_dir, &h.cwd, &h.launch)
+            .and_then(|cmd| crate::embed::Embed::spawn(&session, cmd, pane.height.max(10), pane.width.max(40)));
+        match opened {
+            Ok(t) => (self.term, self.term_here) = (Some(t), Some(h)),
+            Err(e) => self.note = format!("cannot run it here: {e}"),
+        }
     }
 
     /// Closes the terminal once its attach ended, saying what it said last;
@@ -173,6 +188,10 @@ impl App {
         {
             let said = t.said();
             self.term = None;
+            if let Some(h) = self.term_here.take() {
+                self.ran_here(&h);
+                return;
+            }
             self.note = if said.len() < 200 && !said.is_empty() { format!("detached: {said}") } else { "detached: the session runs on in the background".into() };
         }
         let Some((id, since)) = self.term_for.clone() else { return };
@@ -183,7 +202,7 @@ impl App {
         match held {
             // The registry can lag the resume a little.
             Some(bridge::Holder::None) if since.elapsed() < std::time::Duration::from_secs(10) && self.here_for.is_none() => {}
-            Some(bridge::Holder::Background { .. }) if self.panel_session().is_some_and(|a| a.id == id) => _ = self.open_term(),
+            Some(bridge::Holder::Background { .. }) if self.panel_session().is_some_and(|a| a.id == id) => self.open_term(),
             _ => self.term_for = None,
         }
     }
@@ -200,14 +219,13 @@ impl App {
         }
     }
 
-    /// Back from claude in office's terminal.
-    pub fn ran_here(&mut self, h: &Here, r: std::io::Result<std::process::ExitStatus>) {
-        self.note = match (r, &h.launch) {
-            (Ok(_), Launch::Resume(s)) if bridge::is_home(&h.cwd) => format!("back from {}: it was started in your home folder, so p runs it here again", short_id(s)),
-            (Ok(_), Launch::New(_)) if bridge::is_home(&h.cwd) => "back from the new session: start the next one in a project folder to run it in the background".into(),
-            (Ok(_), Launch::Resume(s)) => format!("back from {}: its folder is trusted now if you accepted, so p opens it in the background", short_id(s)),
-            (Ok(_), Launch::New(_)) => "back from the new session: its folder is trusted now if you accepted, so n starts the next one there in the background".into(),
-            (Err(e), _) => format!("cannot run it here: {e}"),
+    /// Back from claude run in the panel's terminal.
+    fn ran_here(&mut self, h: &Here) {
+        self.note = match &h.launch {
+            Launch::Resume(s) if bridge::is_home(&h.cwd) => format!("back from {}: it was started in your home folder, so p runs it here again", short_id(s)),
+            Launch::New(_) if bridge::is_home(&h.cwd) => "back from the new session: start the next one in a project folder to run it in the background".into(),
+            Launch::Resume(s) => format!("back from {}: its folder is trusted now if you accepted, so p opens it in the background", short_id(s)),
+            Launch::New(_) => "back from the new session: its folder is trusted now if you accepted, so n starts the next one there in the background".into(),
         };
     }
 

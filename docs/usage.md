@@ -213,12 +213,17 @@ Only background sessions can be attached. For a session open in a terminal of
 its own, the panel says so. Exit it there and press `p` to reopen it here.
 
 A background session cannot ask whether to trust its folder, so Claude Code
-refuses one in a folder that account has not trusted yet (and always in your
-home directory). The panel then says so, with the command that trusts it, and
-`p` again runs `claude --resume <id>` right in office's terminal:
-answer Claude Code's trust prompt there and use the session; office comes back
-when you exit Claude. Once trusted, it opens in the panel. office never marks
-a folder trusted itself.
+refuses one in a folder that account has not trusted yet. The panel then says
+so, with the command that trusts it, and `p` again runs `claude --resume <id>`
+in the panel's terminal, in the foreground: answer Claude Code's trust prompt
+there and use the session. Every key goes to it, `esc` too, and the panel
+closes when you exit Claude. Once trusted, `p` opens it in the background.
+office never marks a folder trusted itself.
+
+Claude Code never saves trust for your home directory, so a session started
+there never runs in the background. `p` runs it in the foreground in the
+panel at once, and Claude Code asks for trust each time. Start sessions in a
+project folder to avoid that.
 
 ## New session
 
@@ -232,9 +237,10 @@ before its first prompt, so it needs one to show in the tree. Once a scan
 shows it, it is selected and opens in Claude Code's terminal. `esc` goes back
 a step.
 
-A folder the account has not trusted yet (or your home directory) cannot
-start in the background: the note says so, and `p` starts it right in
-office's terminal instead, where you answer Claude Code's trust prompt.
+A folder the account has not trusted yet cannot start in the background: the
+note says so, and `p` starts it in the foreground in the panel's terminal
+instead, where you answer Claude Code's trust prompt. In your home directory
+it starts there at once.
 
 ## Waiting status
 

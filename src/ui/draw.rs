@@ -98,7 +98,10 @@ impl App {
         }
         if let Some(t) = &self.term {
             let orange = Style::new().fg(Color::Indexed(208));
-            let name = self.agent(&t.session).map(session_row).unwrap_or_default();
+            let name = match &self.term_here {
+                Some(h) if t.session.is_empty() => format!("new session · {}", crate::bridge::tilde(&h.cwd)),
+                _ => self.agent(&t.session).map(session_row).unwrap_or_default(),
+            };
             f.render_widget(block().border_style(orange).title(Span::styled(format!(" claude · {} ", truncate(&name, usize::from(panel_w).saturating_sub(16))), orange)), panel);
             t.draw(f, panel.inner(Margin::new(1, 1)));
         } else {
@@ -109,7 +112,9 @@ impl App {
         if rw > 2 {
             f.render_widget(Paragraph::new(self.detail_lines(usize::from(rw - 2))).block(block()), right);
         }
-        let keys: &[(&str, &str)] = if self.term.is_some() {
+        let keys: &[(&str, &str)] = if self.term_here.is_some() {
+            &[("keys", "go to Claude Code, esc too"), ("/exit", "end it, back to the tree")]
+        } else if self.term.is_some() {
             &[("keys", "go to Claude Code"), ("ctrl+c", "interrupt it"), ("esc", "detach, back to the tree (the session runs on)")]
         } else if self.picker.as_ref().is_some_and(|p| p.picked()) {
             &[("enter", "start it"), ("ctrl+t", "account"), ("esc", "another folder"), ("ctrl+c", "quit")]

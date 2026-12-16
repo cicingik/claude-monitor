@@ -48,11 +48,10 @@ pub enum Action {
     Quit,
     Rescan,
     Switched, // the view changed: clear the screen and the images
-    RunHere(Here), // hand the terminal to `claude --resume` until it exits
 }
 
-/// A session to resume or start in office's own terminal, for what a
-/// background session cannot do: ask whether to trust its folder.
+/// A session to resume or start in the panel's terminal in the foreground,
+/// for what a background session cannot do: ask whether to trust its folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Here {
     pub launch: Launch,
@@ -100,6 +99,7 @@ pub struct App {
     picker: Option<new::Picker>, // the new-session picker over the tree, while open
     select_started: Option<String>, // a session office started: selected once a scan shows it
     term: Option<crate::embed::Embed>, // Claude Code's own terminal in the panel: it has every key while open
+    term_here: Option<Here>, // what term runs in the foreground, if not an attach: esc goes to it then
     term_for: Option<(String, std::time::Instant)>, // a session resuming to open there, and since when
 }
 
@@ -181,6 +181,7 @@ impl App {
             note: String::new(),
             live: false,
             term: None,
+            term_here: None,
             term_for: None,
             resuming: None,
             selection: None,
@@ -276,7 +277,7 @@ impl App {
         self.selection = None;
         // Claude Code's terminal takes every key, ctrl+c too, but esc, which detaches.
         if let Some(t) = self.term.as_mut().filter(|_| self.view == View::Tree) {
-            if k.code == KeyCode::Esc {
+            if k.code == KeyCode::Esc && self.term_here.is_none() {
                 self.term = None; // ends the attach, never the session
                 self.note = "detached: the session runs on in the background".into();
             } else {
@@ -322,10 +323,8 @@ impl App {
             // The tree, on the selected agent, with its session's Claude Code terminal open.
             KeyCode::Char('p') => {
                 let switched = self.office_key(KeyCode::Enter);
-                return match self.open_term() {
-                    Action::None => switched,
-                    run => run,
-                };
+                self.open_term();
+                return switched;
             }
             KeyCode::Char('v') => {
                 (self.view, self.card) = (View::Tree, false);
@@ -365,7 +364,7 @@ impl App {
                 }
             }
             KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
-            KeyCode::Char('p') => return self.open_term(),
+            KeyCode::Char('p') => self.open_term(),
             KeyCode::PageUp => self.scroll_log(self.page() as isize),
             KeyCode::PageDown => self.scroll_log(-(self.page() as isize)),
             KeyCode::Char('n') => self.open_picker(),
@@ -721,11 +720,54 @@ mod tests {
         assert_eq!(t[at + 1..at + 5], ["● Bash: cargo build", "", "● Fixed: a missing import in main.rs,", "  and the tests pass again."], "{t:#?}");
     }
 
-    /// A background resume refused for trust offers to run it here: o (or p)
-    /// hands office's terminal to that session.
+    /// A fake claude in a new folder named for test: it says its arguments,
+    /// then echoes one line typed to it and exits.
+    fn fake_claude(test: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("office-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = root.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\necho \"ran $*\"\nread line\necho \"got $line\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    /// Waits until the panel's terminal shows what.
+    fn shown(app: &App, what: &str) {
+        for _ in 0..200 {
+            if app.term.as_ref().is_some_and(|t| t.said().contains(what)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never showed {what}: {:?}", app.term.as_ref().map(|t| t.said()));
+    }
+
+    /// Types line into claude run here, esc first: esc goes to claude, not
+    /// detaching. Then waits for claude to exit and the panel to close.
+    fn type_until_exit(app: &mut App, line: &str) {
+        assert_eq!(press(app, KeyCode::Esc), Action::None);
+        assert!(app.term.is_some(), "esc goes to claude run here");
+        for c in line.chars() {
+            press(app, KeyCode::Char(c));
+        }
+        press(app, KeyCode::Enter);
+        for _ in 0..200 {
+            app.poll_bridge();
+            if app.term.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("claude never exited");
+    }
+
+    /// A background resume refused for trust offers to run it here: p runs
+    /// that session in the panel's terminal until it exits.
     #[test]
     fn an_untrusted_resume_offers_to_run_it_here() {
         let mut app = App::new(0, 1);
+        app.claude = fake_claude("untrusted");
         app.view = View::Tree;
         app.set_snapshot(busy_snap());
         app.selected = "s1".into();
@@ -741,9 +783,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(app.note.contains("/tmp is not trusted") && app.note.contains("Press p to run it here"), "{}", app.note);
-        let want = Here { launch: Launch::Resume("s1".into()), cwd: "/tmp".into(), config_dir: "/cfg".into() };
-        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::RunHere(want.clone()));
-        app.ran_here(&want, Ok(std::process::Command::new("true").status().unwrap()));
+        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::None);
+        shown(&app, "ran --resume s1");
+        type_until_exit(&mut app, "yes");
         assert!(app.note.starts_with("back from s1"), "{}", app.note);
         assert!(app.here_for.is_none(), "offered once");
     }
@@ -776,22 +818,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// p on a session from the home folder runs it here at once: Claude Code
-    /// never runs one there in the background, so office does not try.
+    /// p on a session from the home folder runs it in the panel's terminal
+    /// at once: Claude Code never runs one there in the background, so
+    /// office does not try.
     #[test]
     fn p_on_a_home_session_runs_it_here() {
         let home = std::env::var("HOME").unwrap();
         let mut app = App::new(0, 1);
-        app.claude = "/nonexistent/claude".into();
+        app.claude = fake_claude("home");
         let mut snap = busy_snap();
         let s1 = snap.by_id.get_mut("s1").unwrap();
         (s1.cwd, s1.config_dir) = (format!("{home}/"), "/nonexistent/cfg".into());
         app.set_snapshot(snap);
         app.focus = "s1".into();
-        let want = Here { launch: Launch::Resume("s1".into()), cwd: format!("{home}/"), config_dir: "/nonexistent/cfg".into() };
-        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::RunHere(want.clone()));
+        app.view = View::Tree;
+        app.selected = "s1".into();
+        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::None);
         assert!(app.resuming.is_none(), "no background resume");
-        app.ran_here(&want, Ok(std::process::Command::new("true").status().unwrap()));
+        shown(&app, "ran --resume s1");
+        type_until_exit(&mut app, "yes");
         assert!(app.note.contains("p runs it here again"), "{}", app.note);
     }
 
@@ -844,6 +889,7 @@ mod tests {
     #[test]
     fn an_untrusted_new_session_offers_to_start_it_here() {
         let mut app = App::new(0, 1);
+        app.claude = fake_claude("untrusted-new");
         app.view = View::Tree;
         app.set_snapshot(busy_snap());
         let child = std::process::Command::new("sh")
@@ -859,8 +905,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(app.note.starts_with("not started: /tmp is not trusted"), "{}", app.note);
-        let want = Here { launch, cwd: "/tmp".into(), config_dir: "/cfg".into() };
-        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::RunHere(want));
+        assert_eq!(press(&mut app, KeyCode::Char('p')), Action::None);
+        shown(&app, "ran -- hi");
+        type_until_exit(&mut app, "yes");
+        assert!(app.note.starts_with("back from the new session"), "{}", app.note);
     }
 
     /// A long note wraps over several rows instead of being cut to one.
